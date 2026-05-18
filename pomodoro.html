@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>番茄钟</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    font-family: "Microsoft YaHei", -apple-system, "Segoe UI", sans-serif;
+    color: #fff;
+    user-select: none;
+    transition: background 0.5s ease;
+  }
+  body { background: #d95550; display: flex; align-items: center; justify-content: center; }
+  body.mode-short { background: #4c9195; }
+  body.mode-long  { background: #457ca3; }
+
+  .card {
+    width: 360px;
+    padding: 28px 24px 24px;
+    text-align: center;
+  }
+  .mode {
+    font-size: 22px;
+    font-weight: bold;
+    letter-spacing: 2px;
+    margin-bottom: 8px;
+  }
+  .time {
+    font-family: "Consolas", "Courier New", monospace;
+    font-size: 96px;
+    font-weight: bold;
+    line-height: 1.1;
+    margin: 8px 0 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .round {
+    font-size: 13px;
+    opacity: 0.85;
+    margin-bottom: 18px;
+  }
+  .buttons { display: flex; justify-content: center; gap: 10px; margin-bottom: 18px; }
+  button {
+    border: none;
+    background: #fff;
+    color: #333;
+    padding: 10px 20px;
+    font-size: 14px;
+    font-weight: bold;
+    border-radius: 6px;
+    cursor: pointer;
+    font-family: inherit;
+    transition: transform 0.1s, box-shadow 0.15s;
+  }
+  button:hover { box-shadow: 0 4px 12px rgba(0,0,0,0.2); }
+  button:active { transform: translateY(1px); }
+  #startBtn { color: #d95550; min-width: 88px; }
+  body.mode-short #startBtn { color: #4c9195; }
+  body.mode-long  #startBtn { color: #457ca3; }
+
+  .today {
+    font-size: 14px;
+    margin-bottom: 16px;
+  }
+  .settings {
+    border: 1px solid rgba(255,255,255,0.4);
+    border-radius: 8px;
+    padding: 12px 14px;
+    margin-top: 4px;
+  }
+  .settings legend { padding: 0 8px; font-size: 12px; opacity: 0.9; }
+  .row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 13px;
+    margin: 5px 0;
+  }
+  .row input {
+    width: 70px;
+    padding: 4px 8px;
+    border: none;
+    border-radius: 4px;
+    font-size: 13px;
+    text-align: center;
+    font-family: inherit;
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="mode" id="mode">专注</div>
+    <div class="time" id="time">25:00</div>
+    <div class="round" id="round">已完成 0 轮 · 距下次长休息 4 轮</div>
+    <div class="buttons">
+      <button id="startBtn">开始</button>
+      <button id="resetBtn">重置</button>
+      <button id="skipBtn">跳过</button>
+    </div>
+    <div class="today" id="today">今日番茄数:0 🍅</div>
+
+    <fieldset class="settings">
+      <legend>设置(分钟)</legend>
+      <div class="row"><span>专注</span><input id="workMin" type="number" min="1" max="90" value="25"></div>
+      <div class="row"><span>短休息</span><input id="shortMin" type="number" min="1" max="30" value="5"></div>
+      <div class="row"><span>长休息</span><input id="longMin" type="number" min="1" max="60" value="15"></div>
+      <div class="row"><span>长休息间隔(轮)</span><input id="longEvery" type="number" min="2" max="10" value="4"></div>
+    </fieldset>
+  </div>
+
+<script>
+const MODE = { WORK: 'work', SHORT: 'short', LONG: 'long' };
+const LABELS = { work: '专注', short: '短休息', long: '长休息' };
+const STORAGE_KEY = 'pomodoro_state_v1';
+
+const $ = id => document.getElementById(id);
+const inputs = {
+  work:   $('workMin'),
+  short:  $('shortMin'),
+  long:   $('longMin'),
+  every:  $('longEvery'),
+};
+
+let state = {
+  mode: MODE.WORK,
+  remaining: 25 * 60,
+  running: false,
+  completed: 0,
+  todayCount: 0,
+  todayDate: new Date().toISOString().slice(0,10),
+  settings: { work: 25, short: 5, long: 15, every: 4 },
+};
+let intervalId = null;
+let origTitle = document.title;
+
+function load() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    state.settings = Object.assign(state.settings, saved.settings || {});
+    state.completed = saved.completed || 0;
+    const today = new Date().toISOString().slice(0,10);
+    if (saved.todayDate === today) {
+      state.todayCount = saved.todayCount || 0;
+      state.todayDate = today;
+    } else {
+      state.todayDate = today;
+      state.todayCount = 0;
+    }
+    state.remaining = state.settings.work * 60;
+  } catch(e) {}
+}
+
+function save() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      settings: state.settings,
+      completed: state.completed,
+      todayCount: state.todayCount,
+      todayDate: state.todayDate,
+    }));
+  } catch(e) {}
+}
+
+function modeSeconds(mode = state.mode) {
+  if (mode === MODE.WORK)  return state.settings.work * 60;
+  if (mode === MODE.SHORT) return state.settings.short * 60;
+  return state.settings.long * 60;
+}
+
+function fmt(sec) {
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0');
+}
+
+function render() {
+  $('mode').textContent = LABELS[state.mode];
+  $('time').textContent = fmt(state.remaining);
+  const every = state.settings.every || 4;
+  const remain = every - (state.completed % every);
+  $('round').textContent = `已完成 ${state.completed} 轮 · 距下次长休息 ${remain} 轮`;
+  $('today').textContent = `今日番茄数:${state.todayCount} 🍅`;
+  $('startBtn').textContent = state.running ? '暂停' : '开始';
+  document.body.classList.remove('mode-short','mode-long');
+  if (state.mode === MODE.SHORT) document.body.classList.add('mode-short');
+  if (state.mode === MODE.LONG)  document.body.classList.add('mode-long');
+  document.title = `${fmt(state.remaining)} - ${LABELS[state.mode]}`;
+}
+
+function bindSettings() {
+  const map = { work: 'work', short: 'short', long: 'long', every: 'every' };
+  Object.keys(map).forEach(k => {
+    inputs[k].value = state.settings[k];
+    inputs[k].addEventListener('change', () => {
+      const v = parseInt(inputs[k].value, 10);
+      if (!isFinite(v) || v < 1) return;
+      state.settings[k] = v;
+      if (!state.running) state.remaining = modeSeconds();
+      save();
+      render();
+    });
+  });
+}
+
+function start() {
+  if (state.running) return;
+  state.running = true;
+  intervalId = setInterval(tick, 1000);
+  render();
+}
+function pause() {
+  state.running = false;
+  if (intervalId) { clearInterval(intervalId); intervalId = null; }
+  render();
+}
+function toggle() { state.running ? pause() : start(); }
+
+function reset() {
+  pause();
+  state.remaining = modeSeconds();
+  render();
+}
+
+function skip() {
+  pause();
+  advance(false);
+}
+
+function tick() {
+  state.remaining--;
+  if (state.remaining <= 0) {
+    pause();
+    advance(true);
+    return;
+  }
+  render();
+}
+
+function advance(notify) {
+  const finished = state.mode;
+  if (finished === MODE.WORK) {
+    state.completed++;
+    rollTodayIfNeeded();
+    state.todayCount++;
+    state.mode = (state.completed % state.settings.every === 0) ? MODE.LONG : MODE.SHORT;
+  } else {
+    state.mode = MODE.WORK;
+  }
+  state.remaining = modeSeconds();
+  save();
+  render();
+  if (notify) {
+    beep();
+    notifyUser(finished);
+  }
+}
+
+function rollTodayIfNeeded() {
+  const today = new Date().toISOString().slice(0,10);
+  if (today !== state.todayDate) {
+    state.todayDate = today;
+    state.todayCount = 0;
+  }
+}
+
+function beep() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const beepAt = (when, freq) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine'; o.frequency.value = freq;
+      o.connect(g); g.connect(ctx.destination);
+      g.gain.setValueAtTime(0.0001, ctx.currentTime + when);
+      g.gain.exponentialRampToValueAtTime(0.3, ctx.currentTime + when + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + when + 0.35);
+      o.start(ctx.currentTime + when);
+      o.stop(ctx.currentTime + when + 0.4);
+    };
+    beepAt(0, 880);
+    beepAt(0.45, 880);
+    beepAt(0.90, 1175);
+  } catch(e) {}
+}
+
+function notifyUser(finished) {
+  const msg = finished === MODE.WORK
+    ? `专注完成,休息一下 ☕ 下一个:${LABELS[state.mode]}`
+    : `休息结束,开始新的专注 💪`;
+  if ('Notification' in window && Notification.permission === 'granted') {
+    new Notification('番茄钟', { body: msg });
+  }
+  flashTitle(msg);
+}
+
+let flashTimer = null;
+function flashTitle(msg) {
+  if (flashTimer) { clearInterval(flashTimer); flashTimer = null; }
+  let on = false, count = 0;
+  flashTimer = setInterval(() => {
+    document.title = on ? `${fmt(state.remaining)} - ${LABELS[state.mode]}` : `🔔 ${msg}`;
+    on = !on;
+    if (++count > 12) { clearInterval(flashTimer); flashTimer = null; render(); }
+  }, 700);
+}
+
+$('startBtn').addEventListener('click', toggle);
+$('resetBtn').addEventListener('click', reset);
+$('skipBtn').addEventListener('click', skip);
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.code === 'Space') { e.preventDefault(); toggle(); }
+  if (e.key === 'r' || e.key === 'R') reset();
+  if (e.key === 's' || e.key === 'S') skip();
+});
+
+if ('Notification' in window && Notification.permission === 'default') {
+  Notification.requestPermission();
+}
+
+load();
+bindSettings();
+render();
+</script>
+</body>
+</html>

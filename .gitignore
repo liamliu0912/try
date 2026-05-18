@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Word 临时锁文件
+~$*.docx
+~$*.doc
+
+# 本地备份 docx
+*.backup.docx
+*.before-merge.docx
+
+# 番茄钟运行时状态
+pomodoro_state.json
+
+# Claude Code 本地配置
+.claude/settings.local.json
+
+# 常见编辑器/系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
